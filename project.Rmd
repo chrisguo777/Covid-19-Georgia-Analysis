@@ -1,0 +1,376 @@
+---
+title: "project"
+author: "GuoYingpu"
+date: "2025-10-23"
+output:
+  pdf_document: default
+  word_document: default
+  html_document: default
+---
+
+```{r}
+### 需要安装的包
+### install.packages(c(
+###  "sf", "tigris", "ggplot2", "dplyr", "viridis",
+###  "httr", "jsonlite", "tidyr", "readr", "stringr",
+###  "units", "mapview", "leaflet", "rmapshaper", "tmap"
+### ), type = "binary", dependencies = TRUE)
+```
+
+```{r setup, include=FALSE}
+library(httr)
+library(jsonlite)
+library(dplyr)
+
+url <- "https://data.cdc.gov/resource/n8mc-b4w4.json"
+limit <- 5000
+# 存放所有月度数据
+all_data <- list()
+
+# 定义月份范围（可以自行扩展）
+months <- seq(as.Date("2020-01-01"), as.Date("2024-12-01"), by = "month")
+months <- format(months, "%Y-%m")  # 格式化为“YYYY-MM”
+
+# 循环每个月
+for (m in months) {
+  offset_val <- 0
+  page <- 1
+  month_data <- list()
+  
+  cat("📅 正在下载月份：", m, "\n")
+
+  repeat {
+    params <- list(
+      res_state = "GA",
+      case_month = m,
+      `$limit` = limit,
+      `$offset` = offset_val
+    )
+
+    # 尝试请求
+    res <- GET(url, query = params)
+    text_res <- content(res, "text")
+
+    # 检查响应是否为空
+    if (nchar(text_res) < 10) {
+      cat("⚠️ 空响应，停止月份：", m, "\n")
+      break
+    }
+
+    dat <- tryCatch(fromJSON(text_res), error = function(e) NULL)
+
+    if (is.null(dat) || length(dat) == 0) {
+      cat("✅ 下载完成月份：", m, "共", (page - 1) * limit, "条记录。\n")
+      break
+    }
+
+    month_data[[page]] <- dat
+    cat("  已下载第", page, "页，共", page * limit, "条记录...\n")
+
+    offset_val <- offset_val + limit
+    page <- page + 1
+    Sys.sleep(0.3) # 防止限流
+  }
+
+  if (length(month_data) > 0) {
+    all_data[[m]] <- bind_rows(month_data)
+  }
+}
+
+# 合并所有月份数据
+GA_data <- bind_rows(all_data)
+cat("🎉 全部月份下载完成！共", nrow(GA_data), "条记录。\n")
+
+
+```
+
+
+```{r}
+head(GA_data, n=500)
+
+```
+
+
+```{r}
+## Q1.mapping the heatmap and draw the plot.
+# 加载
+library(ggplot2)
+library(tidyverse)
+library(sf)
+library(tigris)   # 获取美国行政区边界
+library(viridis)  # 颜色渐变
+
+GA_county_cases <- GA_data %>% 
+  filter(!is.na(res_county) & res_county != "NA") %>% 
+    mutate(
+    res_county = str_to_title(res_county),                     # 统一首字母大写
+    res_county = str_replace_all(res_county, "Dekalb", "DeKalb"),  # 特殊修复
+    res_county = str_replace_all(res_county, "Mcdonough", "McDonough"),
+    res_county = str_replace_all(res_county, "Mcd", "McD")     # 针对 Mc 开头修复
+  ) %>% 
+  group_by(res_county) %>% 
+  summarise(total_cases = n()) %>% 
+  arrange(desc(total_cases))
+
+GA_county_cases
+```
+
+```{r}
+# 获取佐治亚州地理边界
+GA_county_shape <- counties(state = 'GA', cb = TRUE, class = 'sf')
+
+# 合并病例数据和地理信息
+GA_map <- GA_county_shape %>% 
+  left_join(GA_county_cases, by = c("NAME" = "res_county"))
+
+head(GA_county_shape$NAME)
+
+sum(!is.na(GA_map$total_cases))
+
+
+ggplot(GA_map) +
+  geom_sf(aes(fill = total_cases), color = "white", size = 0.1) +
+  scale_fill_viridis(option = "magma", direction = -1, na.value = "grey90") +
+  labs(title = "COVID-19 Cases by County in Georgia (2020-01-01 to 2024-07-05)",
+       fill = "Number of Cases") +
+  theme_minimal()
+```
+
+```{r}
+GA_map$total_cases <- as.numeric(GA_map$total_cases)
+
+### 1.mapping不同的county
+### 2.寻找race/ethnicity/age/gender - 患病人数
+### 3.寻找confounding variable.
+library(leaflet)
+library(viridis)
+
+pal <- colorNumeric(palette = "YlOrRd", domain = GA_map$total_cases, na.color = "white")
+
+m <- leaflet(GA_map) %>%
+  addProviderTiles(providers$CartoDB.Positron) %>%
+  addPolygons(
+    fillColor = ~pal(total_cases),
+    weight = 0.5,
+    color = "black",
+    fillOpacity = 0.8,
+    label = ~paste0(NAME, ": ", total_cases, " cases")
+  ) %>%
+  addLegend(
+    pal = pal,
+    values = ~GA_map$total_cases[!is.na(GA_map$total_cases)],
+    title = "COVID-19 Cases 2020-01-01 to 2024-07-05",
+    position = "bottomright",
+  )
+
+m
+
+library(htmlwidgets)
+saveWidget(m, file = "GA_COVID_Map.html")
+```
+
+```{r}
+library(htmlwidgets)
+## 换成自己的路径
+saveWidget(m, file = "C:/Users/Guoyi/Documents/GA_COVID_Map.html", selfcontained = TRUE)
+file.exists("C:/Users/Guoyi/Documents/GA_COVID_Map.html")
+browseURL("C:/Users/Guoyi/Documents/GA_COVID_Map.html")
+
+```
+
+```{r}
+## summary statistics of variables
+
+summary_tables <- list(
+  AGE = table(GA_data$age_group, useNA = "ifany"),
+  Sex = table(GA_data$sex, useNA = "ifany"),
+  Race = table(GA_data$race, useNA = "ifany"),
+  Ethnicity = table(GA_data$ethnicity, useNA = "ifany"),
+  Hospitalization = table(GA_data$hosp_yn, useNA = "ifany"),
+  Current_status = table(GA_data$current_status, useNA = "ifany"),
+  symptom_status = table(GA_data$symptom_status, useNA = "ifany"),
+  Icu = table(GA_data$icu_yn, useNA = "ifany"),
+  Death = table(GA_data$death_yn, useNA = "ifany")
+)
+
+summary_tables
+
+```
+```{r}
+## extract death_yn "yes" "no"
+GA_death_data <- GA_data %>% 
+  filter(death_yn %in% c("Yes", "No")) %>% 
+  filter(age_group != "NA")
+GA_death_data
+```
+```{r}
+## 不同年龄组的 死亡风险/比值比（odds ratio）是否不同
+## conduct a case control study.
+## The exposure is age and the potential confounding variable is race and sex
+table(GA_death_data$age_group, GA_death_data$death_yn)
+## 数据分布很不均衡
+## 只比较50-64， 65+这两组吧
+GA_old_age <- GA_death_data %>% 
+  filter(age_group %in% c("65+ years","50 to 64 years")) %>% 
+  filter(sex != 'NA') %>% 
+  mutate(
+    death_case = ifelse(death_yn == "Yes", 1, 0),
+    age_group = relevel(factor(age_group), ref = "50 to 64 years"))
+
+model_age <- glm(death_case ~ age_group, data = GA_old_age, family = binomial)
+summary(model_age)
+exp(cbind(OR = coef(model_age), confint(model_age)))
+## 65+ age group odds ratio is 12.6 times the odds of 50-64 age group.
+```
+```{r}
+## 判断sex是否为confounding variable
+table(GA_old_age$sex, GA_old_age$age_group)
+table(GA_old_age$sex, GA_old_age$death_yn)
+
+## sex与exposure(age_group)和outcome(death_yn)有关
+## sex is a confounding variable
+## 用专业的Mantel–Haenszel method检验
+## After adjusting for sex, the estimated common odds ratio between age and death is 9.86
+mantelhaen.test(table(GA_old_age$age_group, GA_old_age$death_case, GA_old_age$sex))
+
+```
+```{r}
+## 
+library(ggplot2)
+library(tidyverse)
+
+vars <- c("sex", "age_group", "race", "death_yn")
+
+GA_filter_data <- GA_data %>% 
+##  select(death_yn, age_group, sex, race)|>
+  filter(death_yn %in% c("Yes", "No")) %>% 
+  filter(age_group != "NA")|>
+  filter(sex !="Missing" & sex !="NA" & sex !="Unknown")|>
+  filter(race !="Missing" & race !="NA" & race !="Unknown")
+GA_filter_data
+library(tidyverse)
+## summary statistics of variables
+
+summary_death_tables <- list(
+  AGE = table(GA_filter_data$age_group, useNA = "ifany"),
+  Sex = table(GA_filter_data$sex, useNA = "ifany"),
+  Race = table(GA_filter_data$race, useNA = "ifany"),
+  Death = table(GA_filter_data$death_yn, useNA = "ifany")
+)
+
+summary_death_tables
+
+for (v in vars) {
+  p <- ggplot(GA_filter_data, aes_string(x = v)) +
+    geom_bar(fill = "skyblue") +
+    theme_minimal() +
+    labs(title = paste("variable distribution：", v), x = v, y = "number of cases") +
+    theme(axis.text.x = element_text(angle = 45, hjust = 1))
+  
+  print(p)
+}
+```
+```{r}
+### logistic regression model
+### 用current status做outcome variable, "sex", "age_group", "race", "hosp_yn", "sympton_status"作为自变量
+GA_train_data <- GA_data %>% 
+  filter(!is.na(race)) %>% 
+  select(current_status, sex, age_group, race, hosp_yn, symptom_status) %>%
+  mutate(across(
+    .cols = c(sex, age_group, race),
+    .fns = ~ case_when(
+      . %in% c("NA", "Missing") ~ "Missing",
+      TRUE ~ as.character(.)
+    )
+  )) %>%
+  mutate(across(everything(), as.factor))
+
+GA_train_data <- GA_train_data %>% 
+  mutate(status_binary = ifelse(current_status == "Laboratory-confirmed case", 1, 0) )
+```
+
+```{r}
+GA_train_data <- GA_train_data %>%
+  mutate(
+    sex = fct_relevel(sex, "Missing"),
+    age_group = fct_relevel(age_group, "Missing"),
+    race = fct_relevel(race, "Missing"),
+    hosp_yn = fct_relevel(hosp_yn, "Missing"),
+    symptom_status = fct_relevel(symptom_status, "Missing")
+  )
+
+model_status <- glm(
+  status_binary ~ sex + age_group + race + hosp_yn + symptom_status,
+  data = GA_train_data,
+  family = binomial(link = "logit")
+)
+
+# 查看结果
+summary(model_status)
+
+
+```
+
+```{r}
+library(dplyr)
+GA_sample <- GA_train_data %>% sample_n(50000)
+
+model_sample <- glm(
+  status_binary ~ sex + age_group + race + hosp_yn + symptom_status,
+  data = GA_sample,
+  family = binomial(link = "logit")
+)
+
+or_data <- broom::tidy(model_sample, conf.int = TRUE, exponentiate = TRUE)
+
+or_data <- broom::tidy(model_status, exponentiate = TRUE)
+
+library(ggplot2)
+
+ggplot(or_data[or_data$term != "(Intercept)", ],
+       aes(x = term, y = estimate)) +
+  geom_point(color = "steelblue", size = 3) +
+  geom_hline(yintercept = 1, linetype = "dashed", color = "red") +
+  coord_flip() +
+  labs(title = "Odds Ratios for Predictors",
+       x = "Predictors", y = "Odds Ratio") +
+  theme_minimal(base_size = 13)
+
+tidy_model <- broom::tidy(model_status, exponentiate = FALSE)
+tidy_model <- tidy_model %>%
+  mutate(
+    OR = exp(estimate),
+    conf.low = exp(estimate - 1.96 * std.error),
+    conf.high = exp(estimate + 1.96 * std.error)
+  )
+
+ggplot(tidy_model[tidy_model$term != "(Intercept)", ],
+       aes(x = term, y = OR, ymin = conf.low, ymax = conf.high)) +
+  geom_pointrange(color = "darkblue") +
+  geom_hline(yintercept = 1, linetype = "dashed", color = "red") +
+  coord_flip() +
+  scale_y_continuous(limits = c(0, 5)) +
+  labs(title = "Adjusted Odds Ratios with 95% CI",
+       x = "Predictors", y = "Odds Ratio") +
+  theme_minimal(base_size = 13)
+
+```
+
+
+```{r}
+print(
+  tidy_model %>%
+    select(term, OR, conf.low, conf.high, p.value) %>%
+    rename(
+      Predictor = term,
+      `Odds Ratio` = OR,
+      `Lower 95% CI` = conf.low,
+      `Upper 95% CI` = conf.high,
+      `P-value` = p.value
+    ),
+  n = Inf
+)
+```
+
+
+
