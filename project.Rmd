@@ -196,6 +196,85 @@ summary_tables <- list(
 summary_tables
 
 ```
+
+```{r}
+## Additional statistical figures
+library(scales)
+
+# 1) Monthly case trend
+monthly_cases <- GA_data %>%
+  mutate(case_month_date = as.Date(paste0(case_month, "-01"))) %>%
+  filter(!is.na(case_month_date)) %>%
+  count(case_month_date, name = "cases") %>%
+  arrange(case_month_date)
+
+ggplot(monthly_cases, aes(x = case_month_date, y = cases)) +
+  geom_line(color = "#2C7FB8", linewidth = 0.9) +
+  geom_smooth(method = "loess", se = FALSE, color = "#D95F0E", linewidth = 1) +
+  scale_y_continuous(labels = comma) +
+  labs(
+    title = "Monthly Reported COVID-19 Cases in Georgia",
+    subtitle = "Line shows reported monthly counts; orange curve shows smoothed trend",
+    x = "Month",
+    y = "Cases"
+  ) +
+  theme_minimal(base_size = 12)
+
+
+# 2) Death rate by age group
+age_death_rate <- GA_data %>%
+  filter(age_group != "NA", death_yn %in% c("Yes", "No")) %>%
+  group_by(age_group) %>%
+  summarise(
+    total = n(),
+    deaths = sum(death_yn == "Yes"),
+    death_rate = deaths / total,
+    .groups = "drop"
+  ) %>%
+  arrange(desc(death_rate))
+
+ggplot(age_death_rate, aes(x = reorder(age_group, death_rate), y = death_rate)) +
+  geom_col(fill = "#756BB1") +
+  coord_flip() +
+  scale_y_continuous(labels = percent_format(accuracy = 0.1)) +
+  labs(
+    title = "Case Fatality Proportion by Age Group",
+    x = "Age group",
+    y = "Deaths / Cases"
+  ) +
+  theme_minimal(base_size = 12)
+
+
+# 3) Severe outcomes by sex (hospitalization, ICU, death)
+sex_outcomes <- GA_data %>%
+  filter(
+    sex %in% c("Male", "Female"),
+    hosp_yn %in% c("Yes", "No"),
+    icu_yn %in% c("Yes", "No"),
+    death_yn %in% c("Yes", "No")
+  ) %>%
+  group_by(sex) %>%
+  summarise(
+    `Hospitalized` = mean(hosp_yn == "Yes"),
+    `ICU` = mean(icu_yn == "Yes"),
+    `Death` = mean(death_yn == "Yes"),
+    .groups = "drop"
+  ) %>%
+  pivot_longer(cols = c(Hospitalized, ICU, Death), names_to = "Outcome", values_to = "Rate")
+
+ggplot(sex_outcomes, aes(x = Outcome, y = Rate, fill = sex)) +
+  geom_col(position = position_dodge(width = 0.75), width = 0.65) +
+  scale_y_continuous(labels = percent_format(accuracy = 0.1)) +
+  scale_fill_manual(values = c("Female" = "#E34A33", "Male" = "#3182BD")) +
+  labs(
+    title = "Severe COVID-19 Outcomes by Sex",
+    x = "Outcome",
+    y = "Proportion among records",
+    fill = "Sex"
+  ) +
+  theme_minimal(base_size = 12)
+```
+
 ```{r}
 ## extract death_yn "yes" "no"
 GA_death_data <- GA_data %>% 
@@ -371,6 +450,5 @@ print(
   n = Inf
 )
 ```
-
 
 
